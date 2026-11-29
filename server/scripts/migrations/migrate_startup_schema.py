@@ -9,7 +9,6 @@ from app.db import engine
 
 
 MIGRATION_STATEMENTS = [
-    "DROP TABLE IF EXISTS book_author CASCADE",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(20)",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS address TEXT",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_image TEXT",
@@ -177,6 +176,7 @@ MIGRATION_STATEMENTS = [
         id,
         loan_period_days,
         max_books_per_user,
+        max_renewals,
         grace_period_days,
         daily_fine_rate,
         max_fine_cap,
@@ -184,6 +184,8 @@ MIGRATION_STATEMENTS = [
         fine_threshold,
         send_notifications,
         notification_days_before_due,
+        sheet_sync_enabled,
+        sheet_sync_interval_days,
         created_at,
         updated_at
     )
@@ -191,6 +193,7 @@ MIGRATION_STATEMENTS = [
         '00000000-0000-0000-0000-000000000001',
         14,
         5,
+        1,
         2,
         0.50,
         25.00,
@@ -198,6 +201,8 @@ MIGRATION_STATEMENTS = [
         10.00,
         true,
         3,
+        false,
+        30,
         NOW(),
         NOW()
     WHERE NOT EXISTS (SELECT 1 FROM settings)

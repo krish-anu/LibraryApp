@@ -5,7 +5,8 @@ import os
 from json import JSONDecodeError
 from typing import Optional
 
-from fastapi import Header, HTTPException
+from fastapi import Header, HTTPException, Security
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.env import load_app_env
 
@@ -30,6 +31,7 @@ ASGARDEO_INTROSPECTION_CLIENT_SECRET = (
 )
 
 logger = logging.getLogger(__name__)
+bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def _oauth_url(path: str) -> str:
@@ -119,6 +121,7 @@ def _merge_jwt_claims(identity: dict, token: str) -> dict:
 
 async def verify_access_token(
     authorization: Optional[str] = Header(default=None),
+    _bearer: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
 ) -> dict:
     if not authorization:
         raise HTTPException(

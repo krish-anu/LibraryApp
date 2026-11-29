@@ -3,7 +3,9 @@ SHELL := /bin/bash
 SERVER_TEST_DATABASE_URL ?= postgresql+psycopg2://postgres:postgres@localhost:15432/libraryapp_test
 ADMIN_E2E_AUTH_STATE ?= .auth/admin.json
 
-.PHONY: test test-server test-server-local test-server-all test-server-live-auth test-server-complete test-client test-admin test-admin-unauth test-admin-auth-state test-admin-authenticated
+.PHONY: validate test test-server test-server-local test-server-all test-server-live-auth test-server-complete test-client test-admin test-admin-static test-admin-unauth test-admin-auth-state test-admin-authenticated
+
+validate: test-server-local test-client test-admin-static test-admin-unauth
 
 test: test-server test-client test-admin
 
@@ -23,6 +25,9 @@ test-server-complete: test-server-all
 
 test-client:
 	cd client && flutter test
+
+test-admin-static:
+	cd admin && npm run lint && npx tsc --noEmit && npm run build
 
 test-admin: test-admin-unauth
 	@if [ -f "admin/$(ADMIN_E2E_AUTH_STATE)" ]; then \

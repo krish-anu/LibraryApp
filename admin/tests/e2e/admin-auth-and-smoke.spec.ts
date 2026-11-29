@@ -6,6 +6,11 @@ test.describe("unauthenticated admin protection", () => {
 
     await expect(page).toHaveURL(/\/login/);
     await expect(page.getByRole("heading", { name: "Library Admin" })).toBeVisible();
+    await expect(
+      page.getByText(
+        new RegExp(`${new Date().getFullYear()} Library Management System`),
+      ),
+    ).toBeVisible();
   });
 
   test("returns JSON 401 for protected API routes without session", async ({ request }) => {
@@ -14,6 +19,13 @@ test.describe("unauthenticated admin protection", () => {
     expect(response.status()).toBe(401);
     expect(response.headers()["content-type"]).toMatch(/application\/json/);
     expect(await response.json()).toEqual({ error: "Unauthorized" });
+  });
+
+  test("renders encoded sign-in errors without crashing", async ({ page }) => {
+    await page.goto("/login?error=%25");
+
+    await expect(page.getByText("%", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /sign in with asgardeo/i })).toBeVisible();
   });
 });
 

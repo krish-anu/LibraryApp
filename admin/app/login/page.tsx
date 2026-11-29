@@ -50,7 +50,7 @@ function LoginPageContent() {
 
             {error && (
               <div className="text-sm text-red-600 bg-red-50 rounded-lg p-3 text-center">
-                {decodeURIComponent(error)}
+                {error}
               </div>
             )}
 
@@ -62,7 +62,7 @@ function LoginPageContent() {
         </div>
 
         <p className="text-center text-white/40 text-sm mt-6">
-          © 2025 Library Management System. All rights reserved.
+          © {new Date().getFullYear()} Library Management System. All rights reserved.
         </p>
       </div>
     </div>

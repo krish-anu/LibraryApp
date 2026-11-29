@@ -231,7 +231,7 @@ export async function GET(req: NextRequest) {
     const detail = callbackErrorDetail(error);
     console.error("[CALLBACK] Unhandled callback failure:", detail);
     return NextResponse.redirect(
-      `${appUrl}/login?error=${encodeURIComponent(`Callback failed: ${detail}`)}`,
+      `${appUrl}/login?error=${encodeURIComponent("Unable to complete sign in. Please try again.")}`,
     );
   }
 }
