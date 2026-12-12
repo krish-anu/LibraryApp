@@ -1,0 +1,23 @@
+version: 2
+updates:
+  # Keeps the commit-SHA pins in .github/workflows up to date (the
+  # "# vX.Y.Z" comments let Dependabot show readable versions).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: pip
+    directory: /server
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: npm
+    directory: /admin
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
