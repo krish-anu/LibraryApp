@@ -90,15 +90,15 @@ class AsgardeoDirectAuth extends _$AsgardeoDirectAuth {
         // Fetch user info. If the stored access token expired while the app
         // was closed, renew it once and retry without forcing a new login.
         var restored = await getUserInfo();
-        if (!restored) {
-          if (refreshToken != null && await refreshAccessToken()) {
-            restored = await getUserInfo();
-          } else {
-            await expireSession();
-          }
+        if (!restored &&
+            state.refreshToken != null &&
+            await refreshAccessToken()) {
+          restored = await getUserInfo();
         }
         if (restored) {
           state = state.copyWith(isLoggedIn: true, isLoading: false);
+        } else if (state.isLoading) {
+          await expireSession();
         }
       }
     } catch (e) {

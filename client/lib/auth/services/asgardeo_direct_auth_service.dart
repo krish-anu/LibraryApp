@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
@@ -161,6 +162,7 @@ class AuthResult<T> {
 
 /// Service for direct Asgardeo authentication (no browser redirect)
 class AsgardeoDirectAuthService {
+  static const _requestTimeout = Duration(seconds: 10);
   static const _pkceCharacters =
       'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
 
@@ -311,23 +313,25 @@ class AsgardeoDirectAuthService {
       final redirectUri = AsgardeoRuntimeConfig.redirectUrl;
       final authorizeUri = Uri.parse(AsgardeoDirectConfig.authorizeEndpoint);
 
-      final initiationResponse = await http.post(
-        authorizeUri,
-        headers: const {
-          'Accept': 'application/json',
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: {
-          'client_id': AsgardeoDirectConfig.clientId,
-          'response_type': 'code',
-          'redirect_uri': redirectUri,
-          'scope': AsgardeoDirectConfig.scopes.join(' '),
-          'response_mode': 'direct',
-          'state': state,
-          'code_challenge': _pkceChallenge(verifier),
-          'code_challenge_method': 'S256',
-        },
-      );
+      final initiationResponse = await http
+          .post(
+            authorizeUri,
+            headers: const {
+              'Accept': 'application/json',
+              'Content-Type': 'application/x-www-form-urlencoded',
+            },
+            body: {
+              'client_id': AsgardeoDirectConfig.clientId,
+              'response_type': 'code',
+              'redirect_uri': redirectUri,
+              'scope': AsgardeoDirectConfig.scopes.join(' '),
+              'response_mode': 'direct',
+              'state': state,
+              'code_challenge': _pkceChallenge(verifier),
+              'code_challenge_method': 'S256',
+            },
+          )
+          .timeout(_requestTimeout);
 
       final initiation = _tryDecodeJsonObject(initiationResponse.body);
       if (initiationResponse.statusCode != 200 || initiation == null) {
@@ -360,20 +364,25 @@ class AsgardeoDirectAuthService {
       final authenticationUri = Uri.parse(
         AsgardeoDirectConfig.authenticationEndpoint,
       );
-      final authenticationResponse = await http.post(
-        authenticationUri,
-        headers: const {
-          'Accept': 'application/json',
-          'Content-Type': 'application/json',
-        },
-        body: jsonEncode({
-          'flowId': flowId,
-          'selectedAuthenticator': {
-            'authenticatorId': authenticatorId,
-            'params': {'username': normalizedUsername, 'password': password},
-          },
-        }),
-      );
+      final authenticationResponse = await http
+          .post(
+            authenticationUri,
+            headers: const {
+              'Accept': 'application/json',
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({
+              'flowId': flowId,
+              'selectedAuthenticator': {
+                'authenticatorId': authenticatorId,
+                'params': {
+                  'username': normalizedUsername,
+                  'password': password,
+                },
+              },
+            }),
+          )
+          .timeout(_requestTimeout);
 
       final authentication = _tryDecodeJsonObject(authenticationResponse.body);
       if (authenticationResponse.statusCode != 200 || authentication == null) {
@@ -403,20 +412,22 @@ class AsgardeoDirectAuthService {
       }
 
       final tokenUri = Uri.parse(AsgardeoDirectConfig.tokenEndpoint);
-      final tokenResponse = await http.post(
-        tokenUri,
-        headers: const {
-          'Accept': 'application/json',
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: {
-          'grant_type': 'authorization_code',
-          'code': code,
-          'redirect_uri': redirectUri,
-          'client_id': AsgardeoDirectConfig.clientId,
-          'code_verifier': verifier,
-        },
-      );
+      final tokenResponse = await http
+          .post(
+            tokenUri,
+            headers: const {
+              'Accept': 'application/json',
+              'Content-Type': 'application/x-www-form-urlencoded',
+            },
+            body: {
+              'grant_type': 'authorization_code',
+              'code': code,
+              'redirect_uri': redirectUri,
+              'client_id': AsgardeoDirectConfig.clientId,
+              'code_verifier': verifier,
+            },
+          )
+          .timeout(_requestTimeout);
 
       final tokenJson = _tryDecodeJsonObject(tokenResponse.body);
       if (tokenResponse.statusCode != 200 || tokenJson == null) {
@@ -442,10 +453,12 @@ class AsgardeoDirectAuthService {
   Future<AuthResult<AsgardeoUser>> getUserInfo(String accessToken) async {
     try {
       AsgardeoRuntimeConfig.ensureConfigured();
-      final response = await http.get(
-        Uri.parse(AsgardeoDirectConfig.userInfoEndpoint),
-        headers: {'Authorization': 'Bearer $accessToken'},
-      );
+      final response = await http
+          .get(
+            Uri.parse(AsgardeoDirectConfig.userInfoEndpoint),
+            headers: {'Authorization': 'Bearer $accessToken'},
+          )
+          .timeout(_requestTimeout);
 
       if (response.statusCode == 200) {
         final json = jsonDecode(response.body) as Map<String, dynamic>;
@@ -465,11 +478,13 @@ class AsgardeoDirectAuthService {
     required String accessToken,
   }) async {
     try {
-      final response = await http.post(
-        Uri.parse('${ServerConstant.serverURL}/auth/login'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'access_token': accessToken}),
-      );
+      final response = await http
+          .post(
+            Uri.parse('${ServerConstant.serverURL}/auth/login'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'access_token': accessToken}),
+          )
+          .timeout(_requestTimeout);
 
       // Handle non-JSON responses (e.g. plain text "Internal Server Error")
       Map<String, dynamic> resBodyMap;
@@ -489,6 +504,10 @@ class AsgardeoDirectAuthService {
         );
       }
       return AuthResult.success(resBodyMap);
+    } on TimeoutException {
+      return AuthResult.failure(
+        'The library server timed out. Check your connection and try again.',
+      );
     } catch (e) {
       return AuthResult.failure('Connection error: ${e.toString()}');
     }
@@ -499,11 +518,13 @@ class AsgardeoDirectAuthService {
     required String accessToken,
   }) async {
     try {
-      final response = await http.post(
-        Uri.parse('${ServerConstant.serverURL}/auth/logout'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'access_token': accessToken}),
-      );
+      final response = await http
+          .post(
+            Uri.parse('${ServerConstant.serverURL}/auth/logout'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'access_token': accessToken}),
+          )
+          .timeout(_requestTimeout);
 
       if (response.statusCode != 200) {
         final resBodyMap = jsonDecode(response.body) as Map<String, dynamic>;
@@ -716,11 +737,13 @@ class AsgardeoDirectAuthService {
       }
 
       final tokenUri = Uri.parse(AsgardeoDirectConfig.tokenEndpoint);
-      final response = await http.post(
-        tokenUri,
-        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: body,
-      );
+      final response = await http
+          .post(
+            tokenUri,
+            headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+            body: body,
+          )
+          .timeout(_requestTimeout);
 
       if (response.statusCode == 200) {
         final json = _tryDecodeJsonObject(response.body);
@@ -749,11 +772,13 @@ class AsgardeoDirectAuthService {
   Future<bool> revokeToken(String token) async {
     try {
       AsgardeoRuntimeConfig.ensureConfigured();
-      final response = await http.post(
-        Uri.parse(AsgardeoRuntimeConfig.revokeEndpoint),
-        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: {'token': token, 'client_id': AsgardeoDirectConfig.clientId},
-      );
+      final response = await http
+          .post(
+            Uri.parse(AsgardeoRuntimeConfig.revokeEndpoint),
+            headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+            body: {'token': token, 'client_id': AsgardeoDirectConfig.clientId},
+          )
+          .timeout(_requestTimeout);
 
       return response.statusCode == 200;
     } catch (e) {
