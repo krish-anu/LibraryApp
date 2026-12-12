@@ -87,45 +87,37 @@ Also set the Asgardeo authorization, token, userinfo, client, scope, admin-role,
 - `admin/app/api/` is a server-side BFF over `admin/services/`; browser code never receives the admin access-token cookie.
 - `.github/workflows/ci.yml` validates backend/PostgreSQL, admin/browser/dependency audit, and Flutter/APK jobs.
 
-## Validation and tests
+## Make commands
 
-Start the disposable PostgreSQL service, then run the aggregate suite:
+Run these commands from the repository root. Each component lists its targets
+with `make -C <component> help`.
 
-```bash
-cd server
-docker compose up -d postgres
-cd ..
-make validate
-```
+| Component | Install dependencies | Start development | Test | Validate |
+| --- | --- | --- | --- | --- |
+| Next.js admin | `make -C admin install` | `make -C admin dev` | `make -C admin test` | `make -C admin validate` |
+| Flutter app | `make -C client install` | `make -C client dev` | `make -C client test` | `make -C client validate` |
+| FastAPI server | `make -C server install` | `make -C server dev` | `make -C server test` | `make -C server validate` |
 
-Individual commands:
+- **Admin** — Set up `admin/.env.local` as described above. Run
+  `make -C admin install-browsers` once before browser tests. Validation runs
+  ESLint, TypeScript, a production build, and unauthenticated browser checks.
+  The full Playwright suite uses local test fixtures for authenticated flows.
+- **Flutter** — Run `make -C client devices` to find a device ID. Set
+  `ASGARDEO_CLIENT_ID` and `ASGARDEO_BASE_URL` in your environment for sign-in.
+  For an Android emulator, use
+  `make -C client dev DEVICE=emulator-5554`. For iOS Simulator or USB Android
+  with `adb reverse` configured, pass `SERVER_URL=http://127.0.0.1:8000`.
+  Validation checks formatting, runs the analyzer, and runs Flutter tests.
+  Use `make -C client build` for a debug Android APK.
+- **Server** — Create the virtual environment and configure `server/.env.local`
+  as described above. Run `make -C server db` to start PostgreSQL. Tests use the
+  disposable `libraryapp_test` database on port 15432 by default. Pass
+  `TEST_DATABASE_URL` to the server Makefile to override it. Live Asgardeo tests
+  run separately with `make -C server test-live-auth` using staging credentials.
 
-```bash
-# Backend
-cd server
-TEST_DATABASE_URL=postgresql+psycopg2://postgres:postgres@localhost:15432/libraryapp_test \
-  .venv/bin/python -m pytest tests --ignore=tests/live_auth \
-  --cov=app --cov=services --cov-report=term-missing
-
-# Flutter
-cd client
-flutter analyze
-flutter test --coverage
-flutter build apk --debug \
-  --dart-define=SERVER_URL=http://10.0.2.2:8000 \
-  --dart-define=ASGARDEO_CLIENT_ID=your-public-client-id \
-  --dart-define=ASGARDEO_BASE_URL=https://api.<region>.asgardeo.io/t/<org-name>
-
-# Admin
-cd admin
-npm run lint
-npx tsc --noEmit
-npm run build
-npm audit --audit-level=high
-npx playwright test
-```
-
-Live Asgardeo tests require explicit staging credentials and are intentionally separate. iOS builds require macOS/Xcode and signing configuration.
+From the root, `make dev-admin`, `make dev-client`, and `make dev-server` start
+the individual components. `make test` runs tests across the project, and
+`make validate` runs local server tests, Flutter validation, and admin validation.
 
 ## Production checklist
 

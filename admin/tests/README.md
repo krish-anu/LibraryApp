@@ -1,42 +1,17 @@
 # Admin E2E Tests
 
-These Playwright tests cover the admin portal smoke and session-protection flows.
+The suite covers route protection and admin workflows. Authenticated tests
+create signed test sessions and mock the backend APIs.
 
-## Install
+From the repository root:
 
-If Playwright is not installed yet:
+| Command | Purpose |
+| --- | --- |
+| `make -C admin install` | Install npm dependencies |
+| `make -C admin install-browsers` | Install the Playwright browsers |
+| `make -C admin test` | Run the full browser suite |
+| `make -C admin test-unauth` | Check unauthenticated route protection |
+| `make -C admin test-auth-state` | Verify that a new browser context can restore a saved test session |
 
-```bash
-cd admin
-npm install --save-dev @playwright/test
-npx playwright install
-```
-
-## Run Unauthenticated Checks
-
-```bash
-cd admin
-npx playwright test tests/e2e/admin-auth-and-smoke.spec.ts --grep unauthenticated
-```
-
-## Run Authenticated Checks
-
-Create `admin/.env.e2e.local` from `admin/.env.e2e.example` and put the test
-admin/member credentials there. Do not commit that file.
-
-Generate a storage state file:
-
-```bash
-cd admin
-npx playwright test tests/e2e/auth/save-admin-auth-state.spec.ts --project=chromium
-```
-
-Then run:
-
-```bash
-cd admin
-ADMIN_E2E_AUTH_STATE=.auth/admin.json npx playwright test
-```
-
-The authenticated tests require the backend and admin portal to be configured with
-valid Asgardeo admin credentials and scopes.
+Playwright starts an isolated local Next.js server for the tests. To run a single
+browser project, use `make -C admin test PLAYWRIGHT_ARGS=--project=chromium`.
