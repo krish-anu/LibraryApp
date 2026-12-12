@@ -15,6 +15,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Depends, Request
 from pydantic import BaseModel, EmailStr
 from typing import Optional
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from datetime import date
 
@@ -31,7 +32,23 @@ from app.api.dependencies import (
 from app.core.env import load_app_env
 from app.models.users import User as UserModel
 from app.pydantic_schemas import user as user_schema
+from app.core.redaction import mask_email
+from app.services.accounts import (
+    ORIGIN_IDENTITY_PROVIDER,
+    find_linkable_record,
+    generate_member_id,
+    link_record_to_subject,
+)
 from app.core.security import create_limiter
+from app.services.audit import (
+    Actor,
+    AuditAction,
+    ResourceType,
+    actor_from_identity,
+    record_event,
+    record_independent_event,
+)
+from starlette.concurrency import run_in_threadpool
 
 load_app_env()
 
@@ -172,6 +189,15 @@ class IdentityDebugResponse(BaseModel):
     role_claim_keys_present: list[str]
     role_values_seen: list[str]
     scopes_seen: list[str]
+
+
+ANONYMOUS_ACTOR = Actor(user_id=None, role="anonymous", name=None)
+
+
+async def _audit_async(**kwargs) -> None:
+    """Write an independent audit record without blocking the event loop."""
+
+    await run_in_threadpool(lambda: record_independent_event(**kwargs))
 
 
 def _pkce_verifier() -> str:
@@ -419,6 +445,35 @@ async def register_user(request: Request, payload: RegisterRequest):
     needing confidential client credentials on the device.
     """
 
+    masked = mask_email(payload.email)
+    try:
+        result = await _register_with_identity_provider(payload)
+    except HTTPException as exc:
+        await _audit_async(
+            rate_limited=True,
+            action=AuditAction.USER_REGISTERED,
+            resource_type=ResourceType.USER,
+            description="Registration failed",
+            status="failure",
+            failure_reason=str(exc.detail),
+            actor=ANONYMOUS_ACTOR,
+            metadata={"email": masked, "http_status": exc.status_code},
+        )
+        raise
+    await _audit_async(
+        action=AuditAction.USER_REGISTERED,
+        resource_type=ResourceType.USER,
+        resource_id=result.user_id,
+        subject_user_id=result.user_id,
+        description="Registered a new account with the identity provider",
+        actor=ANONYMOUS_ACTOR,
+        metadata={"email": masked},
+    )
+    return result
+
+
+async def _register_with_identity_provider(payload: RegisterRequest) -> RegisterResponse:
+
     # Validate password strength
     try:
         RegisterRequest.validate_password_strength(payload.password)
@@ -568,6 +623,16 @@ async def _ensure_user_from_access_token(
             "Rejected administrator account on member login; role_claim_keys=%s",
             identity_role_claim_keys(data),
         )
+        await _audit_async(
+            rate_limited=True,
+            action=AuditAction.LOGIN_FAILED,
+            resource_type=ResourceType.AUTH,
+            resource_id=str(sub),
+            description="Administrator account attempted to sign in to the member app",
+            status="failure",
+            failure_reason="Administrator accounts can only sign in to the admin portal",
+            actor=actor_from_identity(data),
+        )
         raise HTTPException(
             status_code=403,
             detail="Administrator accounts can only sign in to the admin portal.",
@@ -577,6 +642,16 @@ async def _ensure_user_from_access_token(
             "Rejected non-member account on member login; role_claim_keys=%s role_values=%s",
             identity_role_claim_keys(data),
             sorted(identity_role_values(data)),
+        )
+        await _audit_async(
+            rate_limited=True,
+            action=AuditAction.LOGIN_FAILED,
+            resource_type=ResourceType.AUTH,
+            resource_id=str(sub),
+            description="Account without the member role attempted to sign in",
+            status="failure",
+            failure_reason="Member role is required",
+            actor=actor_from_identity(data),
         )
         raise HTTPException(
             status_code=403,
@@ -599,24 +674,71 @@ async def _ensure_user_from_access_token(
 
     user = None
     created = False
+    profile = {
+        "name": name,
+        "email": email,
+        "phone": phone,
+        "address": address,
+        "profile_image": picture,
+    }
     try:
         user = db.query(UserModel).filter(UserModel.id == sub).first()
         if not user:
-            user = UserModel(
-                id=sub,
-                member_id=sub,
-                name=name,
-                email=email,
-                phone=phone,
-                address=address,
-                profile_image=picture,
-                joined_date=date.today(),
-                password=None,
-            )
-            db.add(user)
+            linkable = find_linkable_record(db, data)
+            if linkable is not None:
+                link = link_record_to_subject(db, linkable, sub, profile)
+                user = link.user
+                record_event(
+                    db,
+                    action=AuditAction.USER_ACCOUNT_LINKED,
+                    resource_type=ResourceType.USER,
+                    resource_id=sub,
+                    subject_user_id=sub,
+                    description=(
+                        f"Linked member {user.member_id} to their sign-in account on first sign-in"
+                    ),
+                    actor=actor_from_identity(data),
+                    previous_values={"user_id": link.previous_user_id},
+                    new_values={"user_id": sub, "member_id": user.member_id},
+                    metadata={"moved_records": link.moved},
+                )
+            else:
+                user = UserModel(
+                    id=sub,
+                    member_id=generate_member_id(db),
+                    account_origin=ORIGIN_IDENTITY_PROVIDER,
+                    name=name,
+                    email=email,
+                    phone=phone,
+                    address=address,
+                    profile_image=picture,
+                    joined_date=date.today(),
+                    password=None,
+                )
+                db.add(user)
+                record_event(
+                    db,
+                    action=AuditAction.USER_PROVISIONED,
+                    resource_type=ResourceType.USER,
+                    resource_id=sub,
+                    subject_user_id=sub,
+                    description="Created local member profile on first sign-in",
+                    actor=actor_from_identity(data),
+                    new_values={"name": name, "email": email, "member_id": user.member_id},
+                )
             db.commit()
             db.refresh(user)
             created = True
+    except IntegrityError:
+        # A concurrent first sign-in for the same subject won the race.
+        db.rollback()
+        user = db.query(UserModel).filter(UserModel.id == sub).first()
+        if user is None:
+            logger.exception("Integrity error while provisioning local user")
+            raise HTTPException(
+                status_code=500,
+                detail="An internal error occurred. Please try again later.",
+            )
     except Exception:
         try:
             db.rollback()
@@ -673,7 +795,20 @@ async def login_with_credentials(
 ):
     """Validate credentials with Asgardeo App-Native Auth, then sync local user."""
 
-    token_data = await _credentials_to_asgardeo_token(payload)
+    try:
+        token_data = await _credentials_to_asgardeo_token(payload)
+    except HTTPException as exc:
+        await _audit_async(
+            rate_limited=True,
+            action=AuditAction.LOGIN_FAILED,
+            resource_type=ResourceType.AUTH,
+            description="Credential sign-in rejected",
+            status="failure",
+            failure_reason=str(exc.detail),
+            actor=ANONYMOUS_ACTOR,
+            metadata={"email": mask_email(payload.email), "http_status": exc.status_code},
+        )
+        raise
     access_token = token_data["access_token"]
     user, created = await _ensure_user_from_access_token(access_token, db)
 

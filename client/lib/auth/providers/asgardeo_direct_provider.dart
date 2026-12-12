@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -5,6 +7,7 @@ import 'package:libraryapp/auth/services/asgardeo_direct_auth_service.dart';
 import 'package:libraryapp/core/providers/current_user_notifier.dart';
 import 'package:libraryapp/core/services/authenticated_http_client.dart';
 import 'package:libraryapp/core/services/notification_service.dart';
+import 'package:libraryapp/core/services/session_tracking_service.dart';
 
 part 'asgardeo_direct_provider.g.dart';
 
@@ -66,6 +69,9 @@ class AsgardeoDirectAuth extends _$AsgardeoDirectAuth {
   AsgardeoDirectState build() {
     AuthenticatedHttpClient.configureTokenRefresher(refreshAccessToken);
     AuthenticatedHttpClient.configureSessionExpiredHandler(expireSession);
+    AuthenticatedHttpClient.configureContextHeaders(
+      () => SessionTrackingService.instance.requestHeaders,
+    );
     // Try to restore session on startup
     _restoreSession();
     return const AsgardeoDirectState();
@@ -97,6 +103,9 @@ class AsgardeoDirectAuth extends _$AsgardeoDirectAuth {
         }
         if (restored) {
           state = state.copyWith(isLoggedIn: true, isLoading: false);
+          // Resume this device's presence session (same client session ID,
+          // so restoring never creates a duplicate session).
+          unawaited(SessionTrackingService.instance.start(reason: 'restore'));
         } else if (state.isLoading) {
           await expireSession();
         }
@@ -196,6 +205,7 @@ class AsgardeoDirectAuth extends _$AsgardeoDirectAuth {
       }
 
       state = state.copyWith(isLoggedIn: true, isLoading: false);
+      unawaited(SessionTrackingService.instance.start(reason: 'login'));
       return true;
     } else {
       state = state.copyWith(
@@ -358,6 +368,7 @@ class AsgardeoDirectAuth extends _$AsgardeoDirectAuth {
   Future<void> expireSession({
     String message = 'Your session expired. Please sign in again.',
   }) async {
+    await SessionTrackingService.instance.clearLocal();
     await _clearTokens();
     ref.read(currentUserProvider.notifier).clearUser();
     state = AsgardeoDirectState(error: message);
@@ -366,6 +377,10 @@ class AsgardeoDirectAuth extends _$AsgardeoDirectAuth {
   /// Logout and clear session
   Future<void> logout() async {
     state = state.copyWith(isLoading: true);
+
+    // End this device's app session while the token is still valid. Other
+    // devices of the same user stay signed in.
+    await SessionTrackingService.instance.end();
 
     // Revoke token on server
     if (state.accessToken != null) {

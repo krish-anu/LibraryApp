@@ -1,3 +1,5 @@
+import logging
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -6,6 +8,13 @@ from sqlalchemy import text
 from app.db import engine
 from app.models.base import Base
 from app import models  # noqa: F401
+from app.core.logging_config import (
+    start_background_log_writer,
+    stop_background_log_writer,
+)
+
+
+logger = logging.getLogger("app.lifecycle")
 
 
 def _ensure_schema_columns() -> None:
@@ -162,14 +171,50 @@ def _ensure_schema_columns() -> None:
         )
 
 
+def _ensure_monitoring_schema() -> None:
+    """Apply the idempotent monitoring DDL (columns, indexes, append-only trigger)."""
+
+    if engine.dialect.name != "postgresql":
+        return
+    from app.db.accounts_schema import ACCOUNT_MIGRATION_STATEMENTS
+    from app.db.monitoring_schema import MONITORING_MIGRATION_STATEMENTS
+
+    with engine.begin() as conn:
+        for statement in [*ACCOUNT_MIGRATION_STATEMENTS, *MONITORING_MIGRATION_STATEMENTS]:
+            conn.exec_driver_sql(statement)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
-    _ensure_schema_columns()
+    logger.info(
+        "Application starting",
+        extra={"event": "application.startup", "app_title": app.title,
+               "environment": os.getenv("ENVIRONMENT", "development")},
+    )
+    try:
+        Base.metadata.create_all(bind=engine)
+        _ensure_schema_columns()
+        _ensure_monitoring_schema()
+    except Exception:
+        logger.critical(
+            "Database schema initialisation failed",
+            exc_info=True,
+            extra={"event": "application.startup_failed", "error_category": "database"},
+        )
+        raise
+    start_background_log_writer()
+    from app.services.monitoring.maintenance import monitoring_maintenance_scheduler
     from app.services.sheet_sync.scheduler import sheet_sync_scheduler
 
     await sheet_sync_scheduler.start()
+    await monitoring_maintenance_scheduler.start()
     try:
         yield
     finally:
+        await monitoring_maintenance_scheduler.stop()
         await sheet_sync_scheduler.stop()
+        logger.info(
+            "Application shutting down",
+            extra={"event": "application.shutdown", "app_title": app.title},
+        )
+        stop_background_log_writer()

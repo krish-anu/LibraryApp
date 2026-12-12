@@ -3,6 +3,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db, require_admin_scope, require_scope
+from app.core.redaction import diff, snapshot
+from app.core.request_context import declare_audit_intent
+from app.services.audit import AuditAction, ResourceType, record_event
 from ..models import settings as settings_model
 from ..pydantic_schemas import settings as settings_schema
 
@@ -48,11 +51,26 @@ def update_settings(
     _admin: dict = Depends(require_admin_scope("settings_manage")),
     db: Session = Depends(get_db),
 ):
+    declare_audit_intent(AuditAction.SETTINGS_UPDATED, ResourceType.SETTINGS)
     row = _get_or_create_settings_row(db)
     updates = payload.model_dump(exclude_unset=True)
+    fields = tuple(sorted(settings_schema.SettingsUpdate.model_fields))
+    before = snapshot(row, fields)
 
     for key, value in updates.items():
         setattr(row, key, value)
+
+    previous, updated = diff(before, snapshot(row, fields))
+    if updated:
+        record_event(
+            db,
+            action=AuditAction.SETTINGS_UPDATED,
+            resource_type=ResourceType.SETTINGS,
+            resource_id=row.id,
+            description="Updated library settings: " + ", ".join(sorted(updated)),
+            previous_values=previous,
+            new_values=updated,
+        )
 
     try:
         db.commit()

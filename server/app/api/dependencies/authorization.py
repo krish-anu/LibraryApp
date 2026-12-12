@@ -16,11 +16,20 @@ from .token import verify_access_token
 logger = logging.getLogger(__name__)
 
 
+def _bind(identity: dict) -> None:
+    """Expose the verified identity to logging/auditing for this request."""
+
+    from app.services.audit.service import bind_request_identity
+
+    bind_request_identity(identity)
+
+
 def identity_is_admin(identity: dict) -> bool:
     return bool(identity_admin_matches(identity))
 
 
 def require_subject_or_admin(identity: dict, requested_subject: str) -> None:
+    _bind(identity)
     requested = str(requested_subject or "").strip()
     if requested and identity_subject(identity) == requested:
         return
@@ -33,6 +42,7 @@ def require_subject_or_admin(identity: dict, requested_subject: str) -> None:
 
 
 async def require_admin(identity: dict = Depends(verify_access_token)) -> dict:
+    _bind(identity)
     if not identity_is_admin(identity):
         logger.info(
             "Authenticated user is missing admin role; role_claim_keys=%s scopes=%s",
@@ -57,6 +67,7 @@ def _ensure_any_scope(identity: dict, required_scopes: Iterable[str]) -> None:
 
 def require_scope(*required_scopes: str) -> Callable:
     async def checker(identity: dict = Depends(verify_access_token)) -> dict:
+        _bind(identity)
         _ensure_any_scope(identity, required_scopes)
         return identity
 
@@ -65,6 +76,7 @@ def require_scope(*required_scopes: str) -> Callable:
 
 def require_admin_scope(*required_scopes: str) -> Callable:
     async def checker(identity: dict = Depends(verify_access_token)) -> dict:
+        _bind(identity)
         if not identity_is_admin(identity):
             logger.info(
                 "Authenticated user is missing admin role; role_claim_keys=%s scopes=%s",

@@ -25,6 +25,8 @@ from ..models import (
     settings as settings_model,
     users as user_model,
 )
+from app.core.request_context import declare_audit_intent
+from app.services.audit import AuditAction, ResourceType, record_event
 from app.services.notifications import create_admin_notification, create_user_notification
 from ..pydantic_schemas import loan as loan_schema
 
@@ -252,6 +254,12 @@ def borrow_book(
     identity: dict = Depends(require_scope("loans_manage")),
     db: Session = Depends(get_db),
 ):
+    declare_audit_intent(
+        AuditAction.LOAN_BORROWED,
+        ResourceType.LOAN,
+        description=f"Failed to borrow book {book_id}",
+        subject_user_id=member_id,
+    )
     require_subject_or_admin(identity, member_id)
     user = cast(
         Any,
@@ -392,6 +400,33 @@ def borrow_book(
         member_reservation.status = "fulfilled"
 
     db.add(new_loan)
+    record_event(
+        db,
+        action=AuditAction.LOAN_BORROWED,
+        resource_type=ResourceType.LOAN,
+        resource_id=new_loan.id,
+        subject_user_id=member_id,
+        description=f'Borrowed "{db_book.title}"',
+        new_values={
+            "book_id": book_id,
+            "member_id": member_id,
+            "loan_date": new_loan.loan_date,
+            "due_date": new_loan.returned_date,
+            "copies_remaining": db_book.copies_owned,
+        },
+        metadata={"book_id": book_id, "book_title": db_book.title},
+    )
+    if member_reservation is not None:
+        record_event(
+            db,
+            action=AuditAction.RESERVATION_FULFILLED,
+            resource_type=ResourceType.RESERVATION,
+            resource_id=member_reservation.id,
+            subject_user_id=member_id,
+            description=f'Reservation for "{db_book.title}" fulfilled by loan',
+            new_values={"status": "fulfilled"},
+            metadata={"loan_id": new_loan.id, "book_id": book_id},
+        )
     try:
         db.commit()
     except IntegrityError:
@@ -447,6 +482,7 @@ def return_book(
     identity: dict = Depends(require_scope("loans_manage")),
     db: Session = Depends(get_db),
 ):
+    declare_audit_intent(AuditAction.LOAN_RETURNED, ResourceType.LOAN, loan_id)
     db_loan = cast(
         Any,
         db.query(loan.Loan)
@@ -512,6 +548,49 @@ def return_book(
         )
         if next_reservation is not None:
             next_reservation.status = "ready"
+    record_event(
+        db,
+        action=AuditAction.LOAN_RETURNED,
+        resource_type=ResourceType.LOAN,
+        resource_id=loan_id,
+        subject_user_id=member_id,
+        description=f'Returned "{book_title}"',
+        previous_values={"status": "active"},
+        new_values={
+            "status": "returned",
+            "returned_at": db_loan.returned_at,
+            "returned_by": returned_by,
+            "copies_available": db_book.copies_owned,
+        },
+        metadata={"book_id": book_id, "book_title": book_title},
+    )
+    if fine_created and overdue_fine is not None:
+        record_event(
+            db,
+            action=AuditAction.FINE_AUTO_ASSESSED,
+            resource_type=ResourceType.FINE,
+            resource_id=overdue_fine.id,
+            subject_user_id=member_id,
+            description=f'Overdue fine assessed for "{book_title}"',
+            new_values={
+                "fine_amount": overdue_fine.fine_amount,
+                "status": overdue_fine.status,
+                "reason": overdue_fine.reason,
+            },
+            metadata={"loan_id": loan_id},
+        )
+    if next_reservation is not None:
+        record_event(
+            db,
+            action=AuditAction.RESERVATION_READY,
+            resource_type=ResourceType.RESERVATION,
+            resource_id=next_reservation.id,
+            subject_user_id=next_reservation.member_id,
+            description=f'Reservation for "{book_title}" is ready after a return',
+            previous_values={"status": "pending"},
+            new_values={"status": "ready"},
+            metadata={"book_id": book_id, "triggered_by_loan_id": loan_id},
+        )
     try:
         db.commit()
     except Exception:
@@ -589,6 +668,7 @@ def renew_loan(
     identity: dict = Depends(require_scope("loans_manage")),
     db: Session = Depends(get_db),
 ):
+    declare_audit_intent(AuditAction.LOAN_RENEWED, ResourceType.LOAN, loan_id)
     db_loan = cast(
         Any,
         db.query(loan.Loan)
@@ -634,6 +714,17 @@ def renew_loan(
     renewal_base = max(date.today(), due_date or date.today())
     db_loan.returned_date = renewal_base + timedelta(days=loan_period_days)
     db_loan.renewal_count = renewal_count + 1
+    record_event(
+        db,
+        action=AuditAction.LOAN_RENEWED,
+        resource_type=ResourceType.LOAN,
+        resource_id=loan_id,
+        subject_user_id=db_loan.member_id,
+        description=f"Renewed loan until {db_loan.returned_date.isoformat()}",
+        previous_values={"due_date": due_date, "renewal_count": renewal_count},
+        new_values={"due_date": db_loan.returned_date, "renewal_count": renewal_count + 1},
+        metadata={"book_id": db_loan.book_id},
+    )
     try:
         db.commit()
     except Exception:

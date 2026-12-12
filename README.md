@@ -137,6 +137,7 @@ Detailed evidence and remaining release gates:
 - [Tests](docs/audit/TEST_REPORT.md)
 - [Performance](docs/audit/PERFORMANCE_REPORT.md)
 - [Production readiness](docs/audit/PRODUCTION_READINESS.md)
+- [Logging, audit trail & session monitoring](docs/monitoring/LOGGING_AND_AUDIT.md)
 
 ## Troubleshooting
 

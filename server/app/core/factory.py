@@ -3,12 +3,23 @@ from pathlib import Path
 from typing import Sequence, cast
 
 from fastapi import APIRouter, FastAPI, Request
+from fastapi.exception_handlers import (
+    http_exception_handler,
+    request_validation_exception_handler,
+)
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ExceptionHandler
+
+from .logging_config import configure_logging
+from .redaction import sanitize_text
+from .request_context import get_request_context
+from .request_logging import RequestContextMiddleware
 
 from .security import (
     create_limiter,
@@ -27,8 +38,10 @@ from app.routers import (
     favorites,
     general,
     loans,
+    monitoring,
     notifications,
     reservations,
+    sessions,
     settings,
     users,
 )
@@ -117,7 +130,27 @@ DEFAULT_ROUTERS: tuple[APIRouter, ...] = (
     users.router,
     reservations.router,
     settings.router,
+    sessions.router,
+    monitoring.router,
 )
+
+
+async def _http_exception_with_context(request: Request, exc: Exception):
+    """Keep FastAPI's response but remember the reason for audit/logging."""
+
+    context = get_request_context()
+    if context is not None and isinstance(exc, StarletteHTTPException):
+        context.failure_reason = sanitize_text(exc.detail, 500)
+    return await http_exception_handler(request, cast(StarletteHTTPException, exc))
+
+
+async def _validation_exception_with_context(request: Request, exc: Exception):
+    context = get_request_context()
+    if context is not None:
+        context.failure_reason = "Request validation failed"
+    return await request_validation_exception_handler(
+        request, cast(RequestValidationError, exc)
+    )
 
 
 def create_app(
@@ -125,7 +158,10 @@ def create_app(
     routers: Sequence[APIRouter] | None = None,
     serve_assets: bool | None = None,
 ) -> FastAPI:
+    configure_logging()
     app = FastAPI(title=title, lifespan=lifespan)
+    app.add_exception_handler(StarletteHTTPException, _http_exception_with_context)
+    app.add_exception_handler(RequestValidationError, _validation_exception_with_context)
 
     default_limit = os.getenv("DEFAULT_RATE_LIMIT", "60/minute")
     limiter = create_limiter(default_limits=[default_limit])
@@ -198,6 +234,10 @@ def create_app(
             ),
             name="assets",
         )
+
+    # Outermost middleware: correlation ID, request logging and failure
+    # auditing wrap everything else (including 413 and CORS responses).
+    app.add_middleware(RequestContextMiddleware)
 
     selected_routers = tuple(routers) if routers is not None else DEFAULT_ROUTERS
     for router in selected_routers:

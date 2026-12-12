@@ -5,6 +5,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db, require_scope, require_subject_or_admin
+from app.core.request_context import declare_audit_intent
+from app.services.audit import AuditAction, ResourceType, record_event
 from ..models.book import Book
 from ..models.interactions import Interaction
 from ..pydantic_schemas import book as book_schema
@@ -58,6 +60,9 @@ def add_favorite(
     identity: dict = Depends(require_scope("favorites_manage")),
     db: Session = Depends(get_db),
 ):
+    declare_audit_intent(
+        AuditAction.FAVORITE_ADDED, ResourceType.FAVORITE, book_id, subject_user_id=member_id
+    )
     require_subject_or_admin(identity, member_id)
     book = db.query(Book).filter(Book.id == book_id).first()
     if not book:
@@ -83,6 +88,14 @@ def add_favorite(
         created_at=datetime.now(timezone.utc),
     )
     db.add(interaction)
+    record_event(
+        db,
+        action=AuditAction.FAVORITE_ADDED,
+        resource_type=ResourceType.FAVORITE,
+        resource_id=book_id,
+        subject_user_id=member_id,
+        description=f'Added "{book.title}" to favourites',
+    )
     db.commit()
 
     return {"message": "Book added to favorites", "is_favorite": True}
@@ -109,6 +122,14 @@ def remove_favorite(
     if not favorite:
         return {"message": "Book not in favorites", "is_favorite": False}
 
+    record_event(
+        db,
+        action=AuditAction.FAVORITE_REMOVED,
+        resource_type=ResourceType.FAVORITE,
+        resource_id=book_id,
+        subject_user_id=member_id,
+        description="Removed a book from favourites",
+    )
     db.delete(favorite)
     db.commit()
 

@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timedelta
 
 from app.db import SessionLocal
 from app.models.settings import Settings
 from app.routers.settings import _get_or_create_settings_row
 from .service import env_spreadsheet_id, run_sheet_sync
+
+
+logger = logging.getLogger(__name__)
 
 
 class SheetSyncScheduler:
@@ -38,6 +42,12 @@ class SheetSyncScheduler:
             self._running = True
             try:
                 await asyncio.to_thread(self._run_if_due)
+            except Exception:
+                logger.error(
+                    "Scheduled sheet sync crashed",
+                    exc_info=True,
+                    extra={"event": "background_task.failed", "task": "sheet_sync"},
+                )
             finally:
                 self._running = False
 
@@ -56,6 +66,14 @@ class SheetSyncScheduler:
             try:
                 run_sheet_sync(db, settings)
             except Exception as exc:
+                logger.warning(
+                    "Scheduled sheet sync failed",
+                    extra={
+                        "event": "background_task.failed",
+                        "task": "sheet_sync",
+                        "exception_type": type(exc).__name__,
+                    },
+                )
                 settings.sheet_last_sync_at = datetime.utcnow()
                 settings.sheet_last_sync_status = "failed"
                 settings.sheet_last_sync_message = str(exc)

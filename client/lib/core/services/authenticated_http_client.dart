@@ -11,6 +11,7 @@ class AuthenticatedHttpClient {
   static const Duration _requestTimeout = Duration(seconds: 15);
   static Future<bool> Function()? _tokenRefresher;
   static Future<void> Function()? _sessionExpiredHandler;
+  static Map<String, String> Function()? _contextHeaders;
   static Future<bool>? _refreshInFlight;
   static Future<void>? _sessionExpiryInFlight;
 
@@ -24,6 +25,12 @@ class AuthenticatedHttpClient {
     _sessionExpiredHandler = handler;
   }
 
+  /// Registers non-secret headers sent with every request (client app,
+  /// platform and app session ID used for audit/session attribution).
+  static void configureContextHeaders(Map<String, String> Function() provider) {
+    _contextHeaders = provider;
+  }
+
   /// Read the current access token from secure storage.
   static Future<String?> _getToken() async {
     return _secureStorage.read(key: _accessTokenKey);
@@ -34,7 +41,7 @@ class AuthenticatedHttpClient {
     Map<String, String>? extra,
   ]) async {
     final token = await _getToken();
-    final headers = <String, String>{};
+    final headers = <String, String>{...?_contextHeaders?.call()};
     if (token != null && token.isNotEmpty) {
       headers['Authorization'] = 'Bearer $token';
     }

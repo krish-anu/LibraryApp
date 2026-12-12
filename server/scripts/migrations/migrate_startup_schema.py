@@ -6,6 +6,8 @@ if str(SERVER_ROOT) not in sys.path:
     sys.path.insert(0, str(SERVER_ROOT))
 
 from app.db import engine
+from app.db.accounts_schema import ACCOUNT_MIGRATION_STATEMENTS
+from app.db.monitoring_schema import MONITORING_MIGRATION_STATEMENTS
 
 
 MIGRATION_STATEMENTS = [
@@ -315,6 +317,11 @@ MIGRATION_STATEMENTS = [
     $$;
     """,
 ]
+
+
+# Audit logging, session tracking and system log storage.
+MIGRATION_STATEMENTS.extend(ACCOUNT_MIGRATION_STATEMENTS)
+MIGRATION_STATEMENTS.extend(MONITORING_MIGRATION_STATEMENTS)
 
 
 def run() -> None:

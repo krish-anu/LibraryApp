@@ -29,6 +29,7 @@ function unauthorized(request: NextRequest) {
   response.cookies.set("library_user", "", COOKIE_CLEAR_OPTIONS);
   response.cookies.set("library_session_meta", "", COOKIE_CLEAR_OPTIONS);
   response.cookies.set("library_session_sig", "", COOKIE_CLEAR_OPTIONS);
+  response.cookies.set("library_app_session", "", COOKIE_CLEAR_OPTIONS);
   return response;
 }
 

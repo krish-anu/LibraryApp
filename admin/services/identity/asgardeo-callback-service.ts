@@ -5,6 +5,11 @@ import {
   signAdminSession,
 } from "@/lib/auth/session";
 import { resolveAdminIdentity } from "@/lib/auth/user-info";
+import { APP_SESSION_COOKIE } from "@/lib/server-api";
+import {
+  appSessionCookieOptions,
+  registerAdminSession,
+} from "@/services/monitoring/app-session-service";
 
 // PKCE callback — exchanges the authorization code for tokens.
 // Environment variables:
@@ -222,6 +227,20 @@ export async function GET(req: NextRequest) {
   response.cookies.set("library_session_meta", sessionMeta, cookieOptions);
   if (sessionSignature) {
     response.cookies.set("library_session_sig", sessionSignature, cookieOptions);
+  }
+  // Track this browser as an authenticated application session (records the
+  // login in the audit trail). Failure here never blocks sign in.
+  const appSessionId = await registerAdminSession(
+    accessToken,
+    req.headers.get("user-agent"),
+    "login",
+  );
+  if (appSessionId) {
+    response.cookies.set(
+      APP_SESSION_COOKIE,
+      appSessionId,
+      appSessionCookieOptions(maxAge),
+    );
   }
   response.cookies.set("pkce_code_verifier", "", { path: "/", maxAge: 0 });
   response.cookies.set("pkce_state", "", { path: "/", maxAge: 0 });

@@ -19,6 +19,7 @@ from app.services.notifications import (
     unregister_device_token,
     unread_notification_count,
 )
+from app.services.audit import AuditAction, ResourceType, record_independent_event
 from ..pydantic_schemas.notification import (
     DeviceTokenPayload,
     Notification,
@@ -64,12 +65,16 @@ def read_all_notifications(
     db: Session = Depends(get_db),
 ):
     recipient_type, recipient_id = _recipient(identity)
-    return {
-        "success": True,
-        "marked": mark_all_notifications_read(
-            recipient_type, recipient_id, db=db
-        ),
-    }
+    marked = mark_all_notifications_read(recipient_type, recipient_id, db=db)
+    if marked:
+        record_independent_event(
+            action=AuditAction.NOTIFICATIONS_READ_ALL,
+            resource_type=ResourceType.NOTIFICATION,
+            subject_user_id=recipient_id,
+            description=f"Marked {marked} notification(s) as read",
+            metadata={"recipient_type": recipient_type, "marked": marked},
+        )
+    return {"success": True, "marked": marked}
 
 
 @router.post("/device-token")
@@ -78,12 +83,21 @@ def upsert_device_token(
     identity: dict[str, Any] = Depends(require_scope("notifications_manage")),
     db: Session = Depends(get_db),
 ):
-    return register_device_token(
+    result = register_device_token(
         user_id=identity_subject(identity),
         token=payload.token,
         platform=payload.platform,
         db=db,
     )
+    # The push token itself is a credential and is never written to the audit trail.
+    record_independent_event(
+        action=AuditAction.DEVICE_TOKEN_REGISTERED,
+        resource_type=ResourceType.DEVICE_TOKEN,
+        subject_user_id=identity_subject(identity),
+        description="Registered push-notification device",
+        metadata={"platform": payload.platform},
+    )
+    return result
 
 
 @router.delete("/device-token", response_model=NotificationReadResult)
@@ -95,6 +109,13 @@ def delete_device_token(
     deleted = unregister_device_token(
         user_id=identity_subject(identity), token=payload.token, db=db
     )
+    if deleted:
+        record_independent_event(
+            action=AuditAction.DEVICE_TOKEN_REMOVED,
+            resource_type=ResourceType.DEVICE_TOKEN,
+            subject_user_id=identity_subject(identity),
+            description="Removed push-notification device",
+        )
     return {"success": True, "marked": int(deleted)}
 
 

@@ -26,6 +26,31 @@ def session_scope(db: Session | None = None) -> Iterator[Session]:
         owned.close()
 
 
+def _audit_notification(session: Session, row: Notification) -> None:
+    """Record notification creation in the same transaction as the insert."""
+
+    from app.core.monitoring_config import monitoring_settings
+    from app.services.audit import AuditAction, ResourceType, record_event
+
+    if not monitoring_settings().audit_notifications:
+        return
+    session.flush()
+    record_event(
+        session,
+        action=AuditAction.NOTIFICATION_CREATED,
+        resource_type=ResourceType.NOTIFICATION,
+        resource_id=row.id,
+        subject_user_id=row.recipient_id,
+        description=f"Notification created for {row.recipient_type}: {row.category}",
+        metadata={
+            "category": row.category,
+            "recipient_type": row.recipient_type,
+            "entity_type": row.entity_type,
+            "entity_id": row.entity_id,
+        },
+    )
+
+
 def notification_dict(row: Notification) -> dict[str, Any]:
     return {
         "id": row.id,
@@ -125,6 +150,7 @@ def create_notification(
             dedupe_key=dedupe_key,
         )
         session.add(row)
+        _audit_notification(session, row)
         try:
             session.commit()
         except IntegrityError:

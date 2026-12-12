@@ -12,4 +12,5 @@ from . import (
     settings,
     notification,
     content,
+    monitoring,
 )

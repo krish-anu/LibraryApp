@@ -16,6 +16,8 @@ from app.api.dependencies import (
     require_scope,
     require_subject_or_admin,
 )
+from app.core.request_context import declare_audit_intent
+from app.services.audit import AuditAction, ResourceType, record_event
 from ..models.book import Book
 from ..models.fine import Fine
 from ..models.fine_payment import FinePayment
@@ -201,6 +203,9 @@ def create_fine(
     _admin: dict = Depends(require_admin_scope("fines_manage")),
     db: Session = Depends(get_db),
 ):
+    declare_audit_intent(
+        AuditAction.FINE_CREATED, ResourceType.FINE, subject_user_id=payload.member_id
+    )
     if not db.query(User).filter(User.id == payload.member_id).first():
         raise HTTPException(status_code=404, detail="Member not found")
     if payload.loan_id:
@@ -224,6 +229,21 @@ def create_fine(
         updated_at=now,
     )
     db.add(fine)
+    record_event(
+        db,
+        action=AuditAction.FINE_CREATED,
+        resource_type=ResourceType.FINE,
+        resource_id=fine.id,
+        subject_user_id=fine.member_id,
+        description=f"Issued fine of {fine.fine_amount}",
+        new_values={
+            "fine_amount": fine.fine_amount,
+            "loan_id": fine.loan_id,
+            "reason": fine.reason,
+            "due_date": fine.due_date,
+            "status": "unpaid",
+        },
+    )
     try:
         db.commit()
     except Exception:
@@ -251,12 +271,24 @@ def update_fine(
     admin: dict = Depends(require_admin_scope("fines_manage")),
     db: Session = Depends(get_db),
 ):
+    intended = (
+        AuditAction.FINE_PAYMENT_RECORDED
+        if payload.payment_amount is not None
+        else AuditAction.FINE_WAIVED
+        if (payload.status or "").strip().lower() == "waived"
+        else AuditAction.FINE_STATUS_CHANGED
+    )
+    declare_audit_intent(intended, ResourceType.FINE, fine_id)
     if payload.status is not None and payload.payment_amount is not None:
         raise HTTPException(
             status_code=400, detail="Choose either a status change or a payment"
         )
     fine = _find_fine(db, fine_id, for_update=True)
     now = datetime.utcnow()
+    before = {
+        "status": str(fine.status or "unpaid").lower(),
+        "fine_amount": fine.fine_amount,
+    }
 
     if payload.status is not None:
         normalized_status = payload.status.strip().lower()
@@ -316,6 +348,36 @@ def update_fine(
             "remainingAmount": float(remaining),
         }
 
+    after = {"status": str(fine.status or "unpaid").lower(), "fine_amount": fine.fine_amount}
+    if payment_result is not None:
+        record_event(
+            db,
+            action=AuditAction.FINE_PAYMENT_RECORDED,
+            resource_type=ResourceType.FINE,
+            resource_id=fine.id,
+            subject_user_id=fine.member_id,
+            description=f"Recorded payment of {payment_result['appliedAmount']:.2f}",
+            previous_values=before,
+            new_values=after,
+            metadata={
+                "applied_amount": payment_result["appliedAmount"],
+                "payment_method": fine.payment_method,
+            },
+        )
+    elif before != after:
+        record_event(
+            db,
+            action=intended,
+            resource_type=ResourceType.FINE,
+            resource_id=fine.id,
+            subject_user_id=fine.member_id,
+            description=(
+                "Waived fine" if after["status"] == "waived" else f"Changed fine status to {after['status']}"
+            ),
+            previous_values=before,
+            new_values=after,
+        )
+
     try:
         db.commit()
     except Exception:
@@ -334,7 +396,22 @@ def delete_fine(
     _admin: dict = Depends(require_admin_scope("fines_manage")),
     db: Session = Depends(get_db),
 ):
+    declare_audit_intent(AuditAction.FINE_DELETED, ResourceType.FINE, fine_id)
     fine = _find_fine(db, fine_id, for_update=True)
+    record_event(
+        db,
+        action=AuditAction.FINE_DELETED,
+        resource_type=ResourceType.FINE,
+        resource_id=fine.id,
+        subject_user_id=fine.member_id,
+        description="Deleted fine",
+        previous_values={
+            "status": fine.status,
+            "fine_amount": fine.fine_amount,
+            "reason": fine.reason,
+            "loan_id": fine.loan_id,
+        },
+    )
     db.query(FinePayment).filter(FinePayment.fine_id == fine.id).delete(
         synchronize_session=False
     )

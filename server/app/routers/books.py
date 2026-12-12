@@ -13,6 +13,9 @@ from app.api.dependencies import (
     require_scope,
     require_subject_or_admin,
 )
+from app.core.redaction import diff, snapshot
+from app.core.request_context import declare_audit_intent
+from app.services.audit import AuditAction, ResourceType, record_event
 from app.services.images import image_response, validate_image_body
 from ..models import author as author_model
 from ..models import book as book_model
@@ -21,6 +24,25 @@ from ..models.interactions import Interaction
 from ..pydantic_schemas import book as book_schema
 
 router = APIRouter(prefix="/books", tags=["books"])
+
+# Allowlisted fields captured in audit previous/new values.
+BOOK_AUDIT_FIELDS = (
+    "title",
+    "author",
+    "category",
+    "description",
+    "rating",
+    "publication_year",
+    "copies_owned",
+    "image",
+    "language",
+    "pages",
+    "rating_count",
+)
+
+
+def _book_snapshot(book_obj: book_model.Book) -> dict:
+    return snapshot(book_obj, BOOK_AUDIT_FIELDS)
 
 
 def _author_name_parts(name: str) -> tuple[str, str]:
@@ -126,6 +148,7 @@ def create_book(
     _admin: dict = Depends(require_admin_scope("books_manage")),
     db: Session = Depends(get_db),
 ):
+    declare_audit_intent(AuditAction.BOOK_CREATED, ResourceType.BOOK)
     existing_category = _find_or_create_category(db, book_data.category)
     author = _find_or_create_author(db, book_data.author)
 
@@ -144,6 +167,16 @@ def create_book(
         rating_count=book_data.rating_count,
     )
     db.add(new_book)
+    db.flush()
+    db.refresh(new_book)
+    record_event(
+        db,
+        action=AuditAction.BOOK_CREATED,
+        resource_type=ResourceType.BOOK,
+        resource_id=new_book.id,
+        description=f'Created book "{new_book.title}"',
+        new_values=_book_snapshot(new_book),
+    )
     try:
         db.commit()
     except IntegrityError as exc:
@@ -234,6 +267,7 @@ async def upload_book_image(
     _admin: dict = Depends(require_admin_scope("books_manage")),
     db: Session = Depends(get_db),
 ):
+    declare_audit_intent(AuditAction.BOOK_IMAGE_UPDATED, ResourceType.BOOK, book_id)
     book_obj = db.query(book_model.Book).filter(book_model.Book.id == book_id).first()
     if not book_obj:
         raise HTTPException(status_code=404, detail="Book not found")
@@ -242,6 +276,14 @@ async def upload_book_image(
     book_obj.image_blob = body
     book_obj.image_mime_type = mime_type
     book_obj.image = f"/books/{book_id}/image"
+    record_event(
+        db,
+        action=AuditAction.BOOK_IMAGE_UPDATED,
+        resource_type=ResourceType.BOOK,
+        resource_id=book_id,
+        description=f'Uploaded cover image for "{book_obj.title}"',
+        new_values={"image_mime_type": mime_type, "image_bytes": len(body)},
+    )
     db.commit()
     db.refresh(book_obj)
     return _book_to_response(book_obj)
@@ -253,6 +295,7 @@ def delete_book_image(
     _admin: dict = Depends(require_admin_scope("books_manage")),
     db: Session = Depends(get_db),
 ):
+    declare_audit_intent(AuditAction.BOOK_IMAGE_DELETED, ResourceType.BOOK, book_id)
     book_obj = db.query(book_model.Book).filter(book_model.Book.id == book_id).first()
     if not book_obj:
         raise HTTPException(status_code=404, detail="Book not found")
@@ -261,6 +304,13 @@ def delete_book_image(
     book_obj.image_mime_type = None
     if book_obj.image == f"/books/{book_id}/image":
         book_obj.image = None
+    record_event(
+        db,
+        action=AuditAction.BOOK_IMAGE_DELETED,
+        resource_type=ResourceType.BOOK,
+        resource_id=book_id,
+        description=f'Removed cover image for "{book_obj.title}"',
+    )
     db.commit()
     db.refresh(book_obj)
     return _book_to_response(book_obj)
@@ -285,9 +335,11 @@ def update_book(
     _admin: dict = Depends(require_admin_scope("books_manage")),
     db: Session = Depends(get_db),
 ):
+    declare_audit_intent(AuditAction.BOOK_UPDATED, ResourceType.BOOK, book_id)
     book_obj = db.query(book_model.Book).filter(book_model.Book.id == book_id).first()
     if not book_obj:
         raise HTTPException(status_code=404, detail="Book not found")
+    before = _book_snapshot(book_obj)
 
     category = _find_or_create_category(db, book_data.category)
     author = _find_or_create_author(db, book_data.author)
@@ -303,6 +355,19 @@ def update_book(
     book_obj.language = book_data.language
     book_obj.pages = book_data.pages
     book_obj.rating_count = book_data.rating_count
+    db.flush()
+    db.refresh(book_obj)
+    previous, updated = diff(before, _book_snapshot(book_obj))
+    record_event(
+        db,
+        action=AuditAction.BOOK_UPDATED,
+        resource_type=ResourceType.BOOK,
+        resource_id=book_id,
+        description=f'Updated book "{book_obj.title}"',
+        previous_values=previous,
+        new_values=updated,
+        metadata={"changed_fields": sorted(updated)},
+    )
 
     try:
         db.commit()
@@ -319,9 +384,18 @@ def delete_book(
     _admin: dict = Depends(require_admin_scope("books_manage")),
     db: Session = Depends(get_db),
 ):
+    declare_audit_intent(AuditAction.BOOK_DELETED, ResourceType.BOOK, book_id)
     book_obj = db.query(book_model.Book).filter(book_model.Book.id == book_id).first()
     if not book_obj:
         raise HTTPException(status_code=404, detail="Book not found")
+    record_event(
+        db,
+        action=AuditAction.BOOK_DELETED,
+        resource_type=ResourceType.BOOK,
+        resource_id=book_id,
+        description=f'Deleted book "{book_obj.title}"',
+        previous_values=_book_snapshot(book_obj),
+    )
     db.delete(book_obj)
     try:
         db.commit()

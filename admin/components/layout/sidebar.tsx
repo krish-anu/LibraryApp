@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
 import {
+  Activity,
   Bell,
   FileText,
   LayoutDashboard,
@@ -32,6 +33,7 @@ const navigation = [
   { name: "User Management", href: "/users", icon: Users },
   { name: "Fines & Penalties", href: "/fines", icon: AlertCircle },
   { name: "Notifications", href: "/notifications", icon: Bell },
+  { name: "Monitoring & Audit", href: "/monitoring", icon: Activity },
   { name: "Settings", href: "/settings", icon: Settings },
 ];
 

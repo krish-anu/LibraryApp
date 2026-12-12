@@ -29,6 +29,28 @@ export function apiBaseUrl() {
   return url;
 }
 
+export const APP_SESSION_COOKIE = "library_app_session";
+const SAFE_ID = /^[A-Za-z0-9._:-]{8,64}$/;
+
+/**
+ * Headers that let the backend correlate requests and attribute audit records
+ * to the dashboard and to the administrator's verified application session.
+ * The backend still verifies the session belongs to the token's user.
+ */
+export function monitoringHeaders(request: NextRequest, headers: Headers) {
+  headers.set("X-Client-App", "admin");
+  headers.set("X-Client-Platform", "web");
+  const inbound = request.headers.get("x-request-id") || "";
+  headers.set(
+    "X-Request-ID",
+    SAFE_ID.test(inbound) ? inbound : crypto.randomUUID().replaceAll("-", ""),
+  );
+  const sessionId = request.cookies.get(APP_SESSION_COOKIE)?.value || "";
+  if (SAFE_ID.test(sessionId)) {
+    headers.set("X-Session-ID", sessionId);
+  }
+}
+
 export function libraryApiUrl(path: string) {
   return `${apiBaseUrl()}${path.startsWith("/") ? path : `/${path}`}`;
 }
@@ -86,6 +108,7 @@ export async function libraryApi<T>(
   if (init.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
+  monitoringHeaders(request, headers);
 
   const response = await fetch(libraryApiUrl(path), {
     ...init,
@@ -111,6 +134,21 @@ export async function libraryApi<T>(
   }
 
   return body as T;
+}
+
+/** Authenticated passthrough that returns the raw backend response (e.g. CSV). */
+export async function libraryApiRaw(
+  request: NextRequest,
+  path: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  const headers = new Headers(init.headers);
+  const accessToken = request.cookies.get("library_session")?.value;
+  if (accessToken && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${accessToken}`);
+  }
+  monitoringHeaders(request, headers);
+  return fetch(libraryApiUrl(path), { ...init, headers, cache: "no-store" });
 }
 
 export function handleLibraryApiError(context: string, error: unknown) {

@@ -13,6 +13,8 @@ from app.api.dependencies import (
     require_scope,
     require_subject_or_admin,
 )
+from app.core.request_context import declare_audit_intent
+from app.services.audit import AuditAction, ResourceType, record_event
 from app.services.notifications import create_admin_notification, create_user_notification
 from ..models import book as book_model
 from ..models import loan as loan_model
@@ -100,6 +102,12 @@ def create_reservation(
     identity: dict = Depends(require_scope("reservations_manage")),
     db: Session = Depends(get_db),
 ):
+    declare_audit_intent(
+        AuditAction.RESERVATION_CREATED,
+        ResourceType.RESERVATION,
+        description=f"Failed to reserve book {res_in.book_id}",
+        subject_user_id=res_in.member_id,
+    )
     require_subject_or_admin(identity, res_in.member_id)
     member = (
         db.query(user_model.User)
@@ -174,6 +182,21 @@ def create_reservation(
         status="pending",
     )
     db.add(reservation)
+    record_event(
+        db,
+        action=AuditAction.RESERVATION_CREATED,
+        resource_type=ResourceType.RESERVATION,
+        resource_id=reservation.id,
+        subject_user_id=res_in.member_id,
+        description=f'Reserved "{book.title}"',
+        new_values={
+            "book_id": res_in.book_id,
+            "member_id": res_in.member_id,
+            "reservation_date": reservation_date,
+            "status": "pending",
+        },
+        metadata={"book_id": res_in.book_id, "book_title": book.title},
+    )
     try:
         db.commit()
     except IntegrityError as exc:
@@ -229,6 +252,9 @@ def cancel_reservation(
     identity: dict = Depends(require_scope("reservations_manage")),
     db: Session = Depends(get_db),
 ):
+    declare_audit_intent(
+        AuditAction.RESERVATION_CANCELLED, ResourceType.RESERVATION, reservation_id
+    )
     reservation = (
         db.query(reservation_model.Reservation)
         .filter(reservation_model.Reservation.id == reservation_id)
@@ -255,6 +281,7 @@ def cancel_reservation(
     if str(reservation.status or "pending").lower() not in {"pending", "ready"}:
         raise HTTPException(status_code=409, detail="Reservation is no longer active")
 
+    previous_status = str(reservation.status or "pending").lower()
     reservation.status = "cancelled"
     next_reservation = None
     if book is not None:
@@ -285,6 +312,30 @@ def cancel_reservation(
             )
             if next_reservation is not None:
                 next_reservation.status = "ready"
+    cancelled_title = str(getattr(book, "title", None) or reservation.book_id)
+    record_event(
+        db,
+        action=AuditAction.RESERVATION_CANCELLED,
+        resource_type=ResourceType.RESERVATION,
+        resource_id=reservation.id,
+        subject_user_id=reservation.member_id,
+        description=f'Cancelled reservation for "{cancelled_title}"',
+        previous_values={"status": previous_status},
+        new_values={"status": "cancelled"},
+        metadata={"book_id": reservation.book_id},
+    )
+    if next_reservation is not None:
+        record_event(
+            db,
+            action=AuditAction.RESERVATION_READY,
+            resource_type=ResourceType.RESERVATION,
+            resource_id=next_reservation.id,
+            subject_user_id=next_reservation.member_id,
+            description=f'Reservation for "{cancelled_title}" is ready after a cancellation',
+            previous_values={"status": "pending"},
+            new_values={"status": "ready"},
+            metadata={"book_id": reservation.book_id, "triggered_by_reservation_id": reservation.id},
+        )
     try:
         db.commit()
     except Exception:

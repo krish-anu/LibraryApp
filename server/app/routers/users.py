@@ -11,6 +11,11 @@ from app.api.dependencies import (
     require_scope,
     require_subject_or_admin,
 )
+from app.api.dependencies import identity_is_admin
+from app.core.redaction import diff, snapshot
+from app.core.request_context import declare_audit_intent
+from app.services.accounts import ORIGIN_ADMIN, generate_member_id
+from app.services.audit import AuditAction, ResourceType, record_event
 from app.services.images import image_response, validate_image_body
 from app.models.fine import Fine as FineModel
 from app.models.loan import Loan as LoanModel
@@ -19,6 +24,9 @@ from app.models.users import User as UserModel
 from app.pydantic_schemas import user as user_schema
 
 router = APIRouter(prefix="/users", tags=["users"])
+
+# Profile fields captured in audit records (never passwords or image bytes).
+USER_AUDIT_FIELDS = ("member_id", "name", "email", "phone", "address", "profile_image")
 
 
 def _user_to_response(user: UserModel) -> user_schema.User:
@@ -77,15 +85,16 @@ def create_user(
     _admin: dict = Depends(require_admin_scope("users_manage")),
     db: Session = Depends(get_db),
 ):
+    declare_audit_intent(AuditAction.USER_CREATED, ResourceType.USER)
     email = payload.email.strip().lower()
     if db.query(UserModel).filter(func.lower(UserModel.email) == email).first():
         raise HTTPException(status_code=409, detail="A user with this email already exists")
 
     now = datetime.utcnow()
-    identifier = uuid4().hex
     user = UserModel(
         id=str(uuid4()),
-        member_id=f"M{identifier[:8].upper()}",
+        member_id=generate_member_id(db),
+        account_origin=ORIGIN_ADMIN,
         name=payload.name.strip(),
         email=email,
         phone=payload.phone,
@@ -95,6 +104,15 @@ def create_user(
         updated_at=now,
     )
     db.add(user)
+    record_event(
+        db,
+        action=AuditAction.USER_CREATED,
+        resource_type=ResourceType.USER,
+        resource_id=user.id,
+        subject_user_id=user.id,
+        description=f"Created member {user.member_id}",
+        new_values=snapshot(user, USER_AUDIT_FIELDS),
+    )
     db.commit()
     db.refresh(user)
     return _user_to_response(user)
@@ -118,12 +136,24 @@ async def upload_profile_image(
     identity: dict = Depends(require_scope("users_manage")),
     db: Session = Depends(get_db),
 ):
+    declare_audit_intent(
+        AuditAction.PROFILE_IMAGE_UPDATED, ResourceType.USER, user_id, subject_user_id=user_id
+    )
     require_subject_or_admin(identity, user_id)
     user = db.query(UserModel).filter(UserModel.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
     body, mime_type = validate_image_body(body, content_type)
+    record_event(
+        db,
+        action=AuditAction.PROFILE_IMAGE_UPDATED,
+        resource_type=ResourceType.USER,
+        resource_id=user_id,
+        subject_user_id=user_id,
+        description="Uploaded profile image",
+        new_values={"image_mime_type": mime_type, "image_bytes": len(body)},
+    )
     user.profile_image_blob = body
     user.profile_image_mime_type = mime_type
     user.profile_image = f"/users/{user_id}/profile-image"
@@ -139,11 +169,22 @@ def delete_profile_image(
     identity: dict = Depends(require_scope("users_manage")),
     db: Session = Depends(get_db),
 ):
+    declare_audit_intent(
+        AuditAction.PROFILE_IMAGE_DELETED, ResourceType.USER, user_id, subject_user_id=user_id
+    )
     require_subject_or_admin(identity, user_id)
     user = db.query(UserModel).filter(UserModel.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
+    record_event(
+        db,
+        action=AuditAction.PROFILE_IMAGE_DELETED,
+        resource_type=ResourceType.USER,
+        resource_id=user_id,
+        subject_user_id=user_id,
+        description="Removed profile image",
+    )
     user.profile_image_blob = None
     user.profile_image_mime_type = None
     if str(user.profile_image or "") == f"/users/{user_id}/profile-image":
@@ -187,16 +228,35 @@ def update_user(
     identity: dict = Depends(require_scope("users_manage")),
     db: Session = Depends(get_db),
 ):
+    is_self = str(identity.get("sub") or "") == user_id and not identity_is_admin(identity)
+    action = AuditAction.PROFILE_UPDATED if is_self else AuditAction.USER_UPDATED
+    declare_audit_intent(action, ResourceType.USER, user_id, subject_user_id=user_id)
     require_subject_or_admin(identity, user_id)
     user = db.query(UserModel).filter(UserModel.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
+    before = snapshot(user, USER_AUDIT_FIELDS)
     update_data = user_update.model_dump(exclude_unset=True)
     for key, value in update_data.items():
         if value is not None:
             setattr(user, key, value)
 
+    previous, updated = diff(before, snapshot(user, USER_AUDIT_FIELDS))
+    if updated:
+        record_event(
+            db,
+            action=action,
+            resource_type=ResourceType.USER,
+            resource_id=user_id,
+            subject_user_id=user_id,
+            description=(
+                "Updated own profile" if is_self else f"Updated member {user.member_id or user_id}"
+            ),
+            previous_values=previous,
+            new_values=updated,
+            metadata={"changed_fields": sorted(updated)},
+        )
     db.commit()
     db.refresh(user)
     return _user_to_response(user)
@@ -208,6 +268,9 @@ def delete_user(
     _admin: dict = Depends(require_admin_scope("users_manage")),
     db: Session = Depends(get_db),
 ):
+    declare_audit_intent(
+        AuditAction.USER_DELETED, ResourceType.USER, user_id, subject_user_id=user_id
+    )
     user = db.query(UserModel).filter(UserModel.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
@@ -225,6 +288,15 @@ def delete_user(
             detail="Users with loan, reservation, or fine history cannot be deleted",
         )
 
+    record_event(
+        db,
+        action=AuditAction.USER_DELETED,
+        resource_type=ResourceType.USER,
+        resource_id=user_id,
+        subject_user_id=user_id,
+        description=f"Deleted member {user.member_id or user_id}",
+        previous_values=snapshot(user, USER_AUDIT_FIELDS),
+    )
     db.delete(user)
     db.commit()
     return {"success": True}

@@ -62,6 +62,7 @@ async def _token_metadata(token: str, client) -> dict:
         logger.warning(
             "Failed to introspect token with Asgardeo: status %s",
             response.status_code,
+            extra={"event": "external_service.failure", "service": "asgardeo_introspection"},
         )
         raise HTTPException(
             status_code=503,
@@ -163,12 +164,16 @@ async def verify_access_token(
             _merge_jwt_claims(identity, token)
             metadata = await _token_metadata(token, client)
             _merge_token_metadata(identity, metadata)
+            from app.services.audit.service import bind_request_identity
+
+            bind_request_identity(identity)
             return identity
     except httpx.RequestError as exc:
         logger.warning(
             "Failed to verify token with Asgardeo userinfo endpoint %s/oauth2/userinfo: %s",
             ASGARDEO_BASE_URL,
-            exc,
+            type(exc).__name__,
+            extra={"event": "external_service.failure", "service": "asgardeo_userinfo"},
         )
         raise HTTPException(
             status_code=503,
