@@ -49,7 +49,7 @@ class NotificationService {
     );
 
     await _localNotifications.initialize(
-      initializationSettings,
+      settings: initializationSettings,
       onDidReceiveNotificationResponse: (_) {
         _messageEvents.add(null);
         _openNotificationsView();
